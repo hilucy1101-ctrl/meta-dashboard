@@ -1,64 +1,183 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import { useState, useCallback } from 'react';
+import Link from 'next/link';
+import dynamic from 'next/dynamic';
+import AccountSelector from '@/components/AccountSelector';
+import MetricsCard from '@/components/MetricsCard';
+import CampaignTable from '@/components/CampaignTable';
+import DateRangePicker from '@/components/DateRangePicker';
+import { toDateStr, daysAgo } from '@/lib/utils';
+import type { CampaignInsight } from '@/lib/meta-api';
+
+const PerformanceChart = dynamic(() => import('@/components/PerformanceChart'), { ssr: false });
+import ActionPlan from '@/components/ActionPlan';
+
+const QUICK_PRESETS = [
+  { label: '오늘', since: () => toDateStr(new Date()), until: () => toDateStr(new Date()) },
+  { label: '어제', since: () => daysAgo(1), until: () => daysAgo(1) },
+  { label: '3일',  since: () => daysAgo(2), until: () => toDateStr(new Date()) },
+  { label: '7일',  since: () => daysAgo(6), until: () => toDateStr(new Date()) },
+  { label: '30일', since: () => daysAgo(29), until: () => toDateStr(new Date()) },
+];
+
+export default function Dashboard() {
+  const [accountId, setAccountId] = useState('');
+  const [accountName, setAccountName] = useState('');
+  const [since, setSince] = useState(daysAgo(6));
+  const [until, setUntil] = useState(toDateStr(new Date()));
+  const [campaigns, setCampaigns] = useState<CampaignInsight[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [isDemo, setIsDemo] = useState(false);
+
+  const fetchData = useCallback(async (accId: string, s: string, u: string) => {
+    if (!accId) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/meta/performance?account_id=${accId}&since=${s}&until=${u}`);
+      const json = await res.json();
+      if (json.error) { setError(json.error); return; }
+      setCampaigns(json.data ?? []);
+      setIsDemo(json.demo ?? false);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const handleAccountSelect = (id: string, name: string) => {
+    setAccountId(id);
+    setAccountName(name);
+    fetchData(id, since, until);
+  };
+
+  const handleDateChange = (s: string, u: string) => {
+    setSince(s);
+    setUntil(u);
+    fetchData(accountId, s, u);
+  };
+
+  const { totalSpend, totalPurchases, totalPurchaseValue } = campaigns.reduce(
+    (acc, c) => {
+      acc.totalSpend += parseFloat(c.spend || '0');
+      const p = (c.actions ?? []).find(a => a.action_type === 'omni_purchase');
+      acc.totalPurchases += p ? parseInt(p.value || '0') : 0;
+      const v = (c.action_values ?? []).find(a => a.action_type === 'omni_purchase');
+      acc.totalPurchaseValue += v ? parseFloat(v.value || '0') : 0;
+      return acc;
+    },
+    { totalSpend: 0, totalPurchases: 0, totalPurchaseValue: 0 }
+  );
+  const avgOrderValue = totalPurchases > 0 ? totalPurchaseValue / totalPurchases : 0;
+  const cps = totalPurchases > 0 ? totalSpend / totalPurchases : 0;
+  const roas = totalSpend > 0 ? (totalPurchaseValue / totalSpend) * 100 : 0;
+
+  // 차트 데이터 (날짜별 집계)
+  const chartMap = campaigns.reduce<Record<string, { spend: number; roas: number; count: number }>>(
+    (acc, c) => {
+      const key = c.date_start;
+      if (!acc[key]) acc[key] = { spend: 0, roas: 0, count: 0 };
+      acc[key].spend += parseFloat(c.spend || '0');
+      const roasVal = parseFloat(c.purchase_roas?.[0]?.value ?? '0');
+      acc[key].roas += roasVal;
+      acc[key].count += 1;
+      return acc;
+    },
+    {}
+  );
+  const chartData = Object.entries(chartMap)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, v]) => ({ date, spend: v.spend, roas: v.count > 0 ? v.roas / v.count : 0 }));
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="min-h-screen bg-gray-50">
+      <header className="bg-white border-b px-6 py-4 flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-bold text-gray-900">메타 광고 성과 분석</h1>
+          {accountName && <p className="text-sm text-gray-500 mt-0.5">{accountName}</p>}
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+        <div className="flex items-center gap-4">
+          <AccountSelector onSelect={handleAccountSelect} />
+          <Link href="/library" className="text-sm text-blue-600 hover:underline whitespace-nowrap">
+            광고 라이브러리 →
+          </Link>
         </div>
+      </header>
+
+      <main className="px-6 py-6 space-y-6 max-w-7xl mx-auto">
+        <div className="flex items-center gap-2 flex-wrap">
+          <DateRangePicker
+            since={since}
+            until={until}
+            onChange={handleDateChange}
+          />
+          <div className="flex items-center gap-1">
+            {QUICK_PRESETS.map(p => {
+              const ps = p.since(), pu = p.until();
+              const active = since === ps && until === pu;
+              return (
+                <button
+                  key={p.label}
+                  onClick={() => handleDateChange(ps, pu)}
+                  disabled={loading}
+                  className={[
+                    'px-3 py-1.5 text-xs rounded-md border transition-colors',
+                    active
+                      ? 'bg-blue-600 border-blue-600 text-white font-semibold'
+                      : 'border-gray-300 text-gray-600 bg-white hover:border-blue-400 hover:text-blue-600',
+                    loading ? 'opacity-50 cursor-not-allowed' : '',
+                  ].join(' ')}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {isDemo && (
+          <div className="bg-amber-50 border border-amber-300 text-amber-800 rounded-md px-4 py-3 text-sm flex items-center gap-2">
+            <span className="font-semibold">데모 모드</span> — 샘플 데이터로 표시 중입니다. 실제 데이터를 보려면 <code className="bg-amber-100 px-1 rounded">.env.local</code>에 META_ACCESS_TOKEN을 설정하세요.
+          </div>
+        )}
+
+        {error && (
+          <div className="bg-red-50 border border-red-200 text-red-700 rounded-md px-4 py-3 text-sm">
+            오류: {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="text-center py-24 text-gray-400">데이터 로딩 중...</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+              <MetricsCard title="광고비" value={totalSpend > 0 ? `₩${Math.round(totalSpend).toLocaleString('ko-KR')}` : '-'} />
+              <MetricsCard title="결제수" value={totalPurchases > 0 ? `${totalPurchases.toLocaleString('ko-KR')}건` : '-'} />
+              <MetricsCard title="결제금액" value={totalPurchaseValue > 0 ? `₩${Math.round(totalPurchaseValue).toLocaleString('ko-KR')}` : '-'} />
+              <MetricsCard title="주문단가" value={avgOrderValue > 0 ? `₩${Math.round(avgOrderValue).toLocaleString('ko-KR')}` : '-'} />
+              <MetricsCard title="CPS" value={cps > 0 ? `₩${Math.round(cps).toLocaleString('ko-KR')}` : '-'} />
+              <MetricsCard title="ROAS" value={roas > 0 ? `${Math.round(roas * 100) / 100}%` : '-'} />
+            </div>
+
+            {chartData.length > 0 && (
+              <div className="bg-white rounded-lg border p-4">
+                <h2 className="text-sm font-semibold mb-4 text-gray-700">성과 추세 (지출 vs ROAS)</h2>
+                <PerformanceChart data={chartData} />
+              </div>
+            )}
+
+            <div className="bg-white rounded-lg border p-4">
+              <h2 className="text-sm font-semibold mb-4 text-gray-700">캠페인별 성과</h2>
+              <CampaignTable campaigns={campaigns} />
+            </div>
+
+            {campaigns.length > 0 && <ActionPlan performanceData={campaigns} />}
+          </>
+        )}
       </main>
     </div>
   );
